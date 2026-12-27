@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node start.js",
     "start:direct": "node src/main.js",
-    "test": "node test/smoke.js && node test/discord_flow.js && node test/gui_flow.js && node test/register.js && node test/sc_flow.js && node test/seasons_flow.js && node test/sync_flow.js && node test/onjoin_flow.js && node test/access_flow.js && node test/macro_flow.js && node test/reconnect_flow.js && node test/hit_flow.js && node test/status_flow.js && node test/guipanel_flow.js && node test/onjoin_panel_flow.js && node test/spawner_flow.js"
+    "test": "node test/smoke.js && node test/discord_flow.js && node test/gui_flow.js && node test/register.js && node test/sc_flow.js && node test/seasons_flow.js && node test/sync_flow.js && node test/onjoin_flow.js && node test/access_flow.js && node test/macro_flow.js && node test/reconnect_flow.js && node test/hit_flow.js && node test/status_flow.js && node test/guipanel_flow.js && node test/onjoin_panel_flow.js && node test/spawner_flow.js && node test/spawner_card_flow.js"
   },
   "engines": {
     "node": ">=24.0.0"

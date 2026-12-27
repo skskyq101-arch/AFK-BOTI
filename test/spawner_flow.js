@@ -161,6 +161,7 @@ function fakeServer(b, { orders, storage = 3, payout = '(₹149.76K)', collectSl
   assert.ok(r.ok, JSON.stringify(r));
   assert.deepStrictEqual(found, { x: 1, y: 2, z: 3 }, 'aim-click target saved');
   assert.strictEqual(r.order.who, "CRYO_008's Order");
+  assert.deepStrictEqual([r.order.total, r.order.delivered, r.order.left, r.items], [20000, 1470, 18530, 192], 'order total / delivered / left and put count come back for the card');
   assert.deepStrictEqual(r.delivered, { count: 192, money: '₹149.76K', moneyValue: 149760 });
   assert.deepStrictEqual(log, ['rclick aim', 'spawner:11', 'storage:49', 'close', '/orders bone', 'orders:3', 'put 0->0', 'put 1->1', 'put 2->2', 'deliver:49', 'confirm:16', 'close']);
   assert.ok(!log.some((l) => /storage:5[02]|spawner:13/.test(l)), 'never Sell All / Drop Loot / sell spawner');
@@ -198,6 +199,17 @@ function fakeServer(b, { orders, storage = 3, payout = '(₹149.76K)', collectSl
   const r5 = await sp.round(b, { item: 'bone', pos: { x: 5, y: 6, z: 7 } });
   assert.ok(!r5.ok && r5.step === 'confirm' && /NAHI/.test(r5.error), JSON.stringify(r5));
   assert.ok(!lg.includes('confirm:16') && lg.at(-1) === 'close', lg.join(','));
+  // the order is known to the runner (card) as soon as it is picked - even when the round then fails
+  let picked = null;
+  fakeServer(b, { orders: list, payout: '(₹0)' });
+  await sp.round(b, { item: 'bone', pos: { x: 5, y: 6, z: 7 } }, { onOrder: (o) => { picked = o; } });
+  assert.ok(picked && picked.who === "CRYO_008's Order" && picked.total === 20000, 'round tells the order it picked');
+  fakeServer(b, { orders: list, payout: '(₹0)' });
+  const rn = sp.createRunner({ getBot: () => b, canStart: () => true, say: () => {}, getCfg: () => ({ item: 'bone', pos: { x: 5, y: 6, z: 7 } }), savePos: () => {} });
+  rn.start('bot1');
+  await until(() => rn.status('bot1').fails >= 1, 8000);
+  const tf = rn.status('bot1'); rn.stop('bot1');
+  assert.ok(tf.order && tf.order.who === "CRYO_008's Order" && tf.order.filled === 1470 && tf.order.left === 18530 && tf.err.step === 'confirm', `failed round: order + error both on the task: ${JSON.stringify([tf.order, tf.err])}`);
   lg = fakeServer(b, { orders: list, collectSlot: 51 });                   // decoy SELL button (slot 49) also says "collect your loot", comes first
   const r6 = await sp.round(b, { item: 'bone', pos: { x: 5, y: 6, z: 7 } });
   assert.ok(!lg.includes('storage:49') && lg.includes('storage:51') && r6.ok, `never clicked the sell button: ${lg.join(',')} ${JSON.stringify(r6)}`);
@@ -259,12 +271,28 @@ function fakeServer(b, { orders, storage = 3, payout = '(₹149.76K)', collectSl
   assert.ok(runner.isRunning('bot1'), 'still running after 6 failed rounds (old code stopped at 5)');
   assert.ok(refreshed >= 6, `every fail closes all GUIs: ${refreshed}`);
   assert.strictEqual(said.filter((t) => /restart/.test(t)).length, 1, `log not spammed: ${said}`);
+  assert.ok(runner.status('bot1').err && runner.status('bot1').err.step === 'storage' && /nahi khula/.test(runner.status('bot1').err.msg), 'error kept for the card');
   lag.ignore = 0;                                                          // server answers again
   await until(() => runner.status('bot1').ok >= 1, 15000);
-  assert.ok(said.some((t) => /wapas chalu/.test(t)) && runner.status('bot1').fails === 0, said.join(' | '));
+  const tk = runner.status('bot1');
+  assert.ok(tk.fails === 0 && tk.err === null, 'recovered: streak 0, error gone from the card');
+  assert.ok(said.every((t) => /restart/.test(t)), `only the error log is printed, no success / recovery logs: ${said.join(' | ')}`);
+  assert.ok(tk.order && tk.order.who === "CRYO_008's Order" && tk.order.total === 20000 && tk.order.filled === 1470 + 192 && tk.order.left === 18530 - 192, `order filled / left updated after the deliver: ${JSON.stringify(tk.order)}`);
   runner.stop('bot1');
   delete b.refresh;
   ok('GUI slow = right-click again; never opens in time = fail, close all GUIs, restart from step 1; runner never stops, recovers by itself');
+
+  // Stop in the middle of a delivery: the Deliver GUI (with loot in it) is not left open for the server to re-open again and again
+  fakeServer(b, { orders: list });
+  const rs = sp.createRunner({ getBot: () => b, canStart: () => true, say: () => {}, getCfg: () => ({ item: 'bone', pos: { x: 5, y: 6, z: 7 } }), savePos: () => {} });
+  rs.start('bot1');
+  await until(() => b.openContainer?.windowId === 'deliver' && b.openContainer.slots.slice(0, 45).some((x) => x.network_id === BONE), 8000);
+  rs.stop('bot1');
+  await until(() => !b.openContainer, 8000);
+  await sleep(300);
+  assert.ok(!b.openContainer, 'Stop mid-delivery closes the Deliver GUI');
+  assert.ok(b.inventory.slots.filter((x) => x.network_id === BONE).length >= 1, 'loot is back in the inventory');
+  ok('Stop in the middle of a delivery: loot taken back and every GUI closed (no Deliver GUI left to re-open)');
 
   // ── 3. Discord: /spawner on runs the loop, logs, saves; off stops ──
   mkChannel('C1'); mkChannel('LOG');
@@ -283,18 +311,54 @@ function fakeServer(b, { orders, storage = 3, payout = '(₹149.76K)', collectSl
     for (const f of handlers.interactionCreate) await f(i);
     return last;
   };
-  let res = await cmd({ x: 1, y: 2 });
-  assert.ok(/teeno/.test(JSON.stringify(res)), `x y without z refused: ${JSON.stringify(res)}`);
-  res = await cmd({ x: -1740, y: 181, z: -6463 });
-  assert.ok(/\/spawner ON/.test(res.embeds[0].title) && /-1740 181 -6463/.test(res.embeds[0].description), JSON.stringify(res));
-  assert.deepStrictEqual(saved().bot1.spawner, { item: 'bone', pos: { x: -1740, y: 181, z: -6463 }, on: true });
-  await until(() => embedsTo('LOG').some((e) => /spawner — bot1/.test(e.title)), 8000);   // first round (~2s of GUI pauses) + outbox flush
-  const first = embedsTo('LOG').find((e) => /spawner — bot1/.test(e.title));
-  assert.ok(first && /192/.test(first.description) && /CRYO_008/.test(first.description), JSON.stringify(embedsTo('LOG')));
-  res = await cmd();                                                        // toggle -> off
-  assert.ok(/OFF/.test(res.embeds[0].title) && /deliver/.test(res.embeds[0].description), JSON.stringify(res));
+  const press = async (customId) => {
+    const i = { isAutocomplete: () => false, isChatInputCommand: () => false, isButton: () => true, isStringSelectMenu: () => false, isModalSubmit: () => false,
+      customId, channelId: 'C1', channel: { id: 'C1' }, member: null, message: { edit: async () => {} }, update: async (x) => { last = x; }, reply: async (x) => { last = x; } };
+    for (const f of handlers.interactionCreate) await f(i);
+    return last;
+  };
+  const submit = async (fields) => {
+    const i = { isAutocomplete: () => false, isChatInputCommand: () => false, isButton: () => false, isStringSelectMenu: () => false, isModalSubmit: () => true, isFromMessage: () => true,
+      customId: 'sp:modal:bot1', channelId: 'C1', channel: { id: 'C1' }, member: null, fields: { getTextInputValue: (k) => fields[k] ?? '' }, update: async (x) => { last = x; }, reply: async (x) => { last = x; } };
+    for (const f of handlers.interactionCreate) await f(i);
+    return last;
+  };
+  const spCmd = commands.find((c) => c.name === 'spawner');
+  assert.deepStrictEqual(spCmd.options.map((o) => o.name), ['session'], '/spawner has no mode/item/min/x/y/z options any more - the card does everything');
+  let res = await cmd();
+  assert.ok(/\/spawner — bot1/.test(res.embeds[0].title) && /OFF/.test(res.embeds[0].description), `/spawner only opens the card (no toggle): ${JSON.stringify(res)}`);
+  assert.ok(!saved().bot1.spawner, 'opening the card saves nothing');
+  res = await press('sp:on:bot1');
+  assert.ok(/ON/.test(res.embeds[0].description), JSON.stringify(res));
+  const cardNow = async () => (await press('sp:show:bot1')).embeds[0].description;
+  let d = '';
+  for (let k = 0; k < 400 && !/\*\*[1-9]\d*\*\* deliver/.test(d); k++) { await sleep(30); d = await cardNow(); }
+  assert.ok(/\*\*1\*\* deliver/.test(d) && /192/.test(d) && /CRYO_008/.test(d), `card shows the delivered order: ${d}`);
+  assert.ok(/CRYO_008's Order\*\* · ₹65 each — \*\*1\.66K\*\* \/ \*\*20K\*\* bhara \(8%\) · \*\*18\.34K\*\* baki/.test(d), `whose order + filled / left: ${d}`);
+  assert.deepStrictEqual(saved().bot1.spawner, { item: 'bone', pos: { x: 1, y: 2, z: 3 }, on: true }, 'aim-click found the spawner and saved it');
+  await sleep(1800);
+  assert.ok(!embedsTo('LOG').some((e) => /spawner — bot1/.test(e.title)), `no progress log for a good round: ${JSON.stringify(embedsTo('LOG'))}`);
+  res = await press('sp:off:bot1');
+  assert.ok(/OFF/.test(res.embeds[0].description) && /\*\*[1-9]\d*\*\* deliver/.test(res.embeds[0].description) && /Aakhri order/.test(res.embeds[0].description), JSON.stringify(res));
   assert.strictEqual(saved().bot1.spawner.on, false);
-  ok('/spawner: x y z saved, loop delivers, first round in the log channel, /spawner again = off with totals');
+  ok('/spawner = card only; Start -> aim-click saves the spawner, card shows deliver + whose order / filled / left; no success log; Stop');
+
+  // Edit: Item / Min pop-up and Clear spawner
+  res = await submit({ item: 'bone', min: '70' });                            // CRYO pays 65 < 70 -> waits, does not sell
+  assert.ok(/min \*\*₹70\*\*/.test(res.embeds[0].description) && saved().bot1.spawner.min === 70 && saved().bot1.spawner.item === 'bone', JSON.stringify(res));
+  await press('sp:on:bot1');
+  for (let k = 0, w = ''; k < 400 && !/ruka hai/.test(w); k++) { await sleep(30); w = await cardNow(); }
+  assert.ok(/ruka hai/.test(await cardNow()) && /₹70/.test(JSON.stringify(last)), 'edited min is used by the loop: ₹65 order not sold');
+  await press('sp:off:bot1');
+  res = await press('sp:eclear:bot1');
+  assert.ok(!('pos' in saved().bot1.spawner) && /hata di/.test(res.embeds[0].description), `Clear spawner removed the saved position: ${JSON.stringify(saved().bot1.spawner)}`);
+  await submit({ min: '50' });
+  assert.strictEqual(saved().bot1.spawner.min, 50);
+  await press('sp:on:bot1');
+  for (let k = 0; k < 400 && !saved().bot1.spawner.pos; k++) await sleep(30);
+  assert.deepStrictEqual(saved().bot1.spawner.pos, { x: 1, y: 2, z: 3 }, 'running again with no saved spawner: aim-click found it and saved it again');
+  await press('sp:off:bot1');
+  ok('Edit: min from the pop-up used by the loop; Clear spawner removes the position and the next run saves it again by aim-click');
 
   console.log(`\nspawner_flow: ${passed} passed`);
   process.exit(0);

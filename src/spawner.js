@@ -50,7 +50,7 @@ function amount(s) {
 }
 
 /**
- * Orders GUI ka ek slot -> { slot, who, item, price, left, nid } ya null.
+ * Orders GUI ka ek slot -> { slot, who, item, price, priceText, total, delivered, left, nid } ya null.
  * Lore: ["200K Bone", "₹55 each", "", "183.59K/200K Delivered", "₹9.91M/₹11M Paid", "", "Click to deliver ..."]
  */
 function parseOrder(it, slot) {
@@ -60,8 +60,9 @@ function parseOrder(it, slot) {
   const price = lines.map((l) => /^₹\s*([\d.,]+(?:qi|[kmbtq])?)\s+each$/i.exec(l)).find(Boolean);
   const del = lines.map((l) => /^([\d.,]+(?:qi|[kmbtq])?)\s*\/\s*([\d.,]+(?:qi|[kmbtq])?)\s+delivered$/i.exec(l)).find(Boolean);
   if (!head || !price || !del) return null;
-  const left = amount(del[2]) - amount(del[1]);
-  return { slot, who: gui.cleanLabel(gui.itemDisplayName(it)), item: head[2].trim().toLowerCase(), price: amount(price[1]), priceText: `₹${price[1]}`, left, nid: Number(it.network_id) };
+  const total = amount(del[2]); const delivered = amount(del[1]);
+  const left = total - delivered;
+  return { slot, who: gui.cleanLabel(gui.itemDisplayName(it)), item: head[2].trim().toLowerCase(), price: amount(price[1]), priceText: `₹${price[1]}`, total, delivered, left, nid: Number(it.network_id) };
 }
 
 /** Sabse zyada ₹/each wala order jisme abhi maal chahiye (barabar ho to jisme zyada jagah). Sirf exact item ("bone", "bone block" nahi). */
@@ -162,7 +163,7 @@ function watchDelivered(bot, ms) {
 
 /**
  * Ek poora round. Never throws.
- * cfg: { pos?:{x,y,z}, item:'bone' }   hooks: alive(), locked(fn), onFound(pos) - aim-click ne spawner dhoondha
+ * cfg: { pos?:{x,y,z}, item:'bone' }   hooks: alive(), locked(fn), onFound(pos) - aim-click ne spawner dhoondha, onOrder(order) - order chun liya
  * @returns {{ok:true, empty?:true, order?, delivered?, pos?} | {ok:false, error, step} | {cancelled:true}}
  */
 async function round(bot, cfg, hooks = {}) {
@@ -274,6 +275,7 @@ async function round(bot, cfg, hooks = {}) {
     const top = order ? null : bestOrder(bot.getOpenContainer()?.slots, item, 0);
     if (top) { await locked(close); return { ok: true, waiting: true, top, minPrice, pos: found }; }   // sab order min se sasta: becho mat, loot inventory/storage me rakho
     if (!order) { await locked(close); return fail(`**${item}** ka koi order nahi jisme abhi maal chahiye (price > 0)`); }
+    hooks.onOrder?.(order);
     // Loot = order wala network_id + koi custom naam nahi (asli bone ka naam khali hota hai; lobby / kit items ka naam hota hai)
     const isLoot = (it) => !gui.isEmptySlot(it) && Number(it.network_id) === order.nid && !norm(gui.itemDisplayName(it));
     const loot = () => (bot.inventory?.slots || []).slice(0, 36).map((it, k) => (isLoot(it) ? k : -1)).filter((k) => k >= 0);
@@ -318,7 +320,7 @@ async function round(bot, cfg, hooks = {}) {
     const delivered = await paid;
     await sleep(300);
     await locked(close);                                                   // confirm ke baad Deliver GUI phir khulta hai
-    return { ok: true, order, stacks: put, payout, delivered, pos: found };
+    return { ok: true, order, stacks: put, items, payout, delivered, pos: found };
   } catch (err) {
     return fail(err.message);
   } finally {
@@ -338,6 +340,11 @@ function createRunner(deps) {
 
   const backoff = (fails) => Math.min(T.backoffMax(), T.gap() * Math.max(1, fails));
 
+  /** Stop ke baad bot ke paas koi GUI khula ho (Deliver / Confirm) to items wapas lekar band karo - warna server use baar baar phir kholta hai. */
+  const tidy = async (b) => {
+    try { if (b?.connected && b.getOpenContainer?.()) await b.runExclusive(async () => { if (b.connected) await closeAll(b); }); } catch { /* connection closing */ }
+  };
+
   async function loop(task) {
     const { season } = task;
     const alive = () => tasks.get(season) === task;
@@ -352,35 +359,29 @@ function createRunner(deps) {
         alive: roundAlive,
         locked: (fn) => b.runExclusive(() => (roundAlive() ? fn() : null)),
         onFound: (pos) => deps.savePos(season, pos),
+        onOrder: (o) => { task.order = { who: o.who, price: o.price, priceText: o.priceText, total: o.total, filled: o.delivered, left: o.left }; },   // card: kiska order, kitna bhara
       });
-      if (!alive()) break;
+      if (!alive()) { await tidy(b); break; }                             // Stop beech round me aaya: Deliver / Confirm GUI khula na chhodo
       if (r.cancelled) { await sleep(1000); continue; }                   // disconnect: rejoin ke baad phir chalega
       task.rounds++;
       if (r.ok) {
-        if (task.fails) say(season, 'ok', title(' — wapas chalu'), `**${task.fails}** fail ke baad round phir se kaam kar gaya.`);
-        task.fails = 0;
-        if (r.pos) say(season, 'info', title(), `Spawner mila @ **${r.pos.x} ${r.pos.y} ${r.pos.z}** - save kar diya, ab bot ki nazar badle to bhi yahi click hoga.`);
+        task.fails = 0; task.err = null;
         if (r.waiting) {
           task.last = `sabse accha order ${r.top.priceText} < min ₹${r.minPrice} - nahi becha, ruk raha`;
-          if (!task.waiting) say(season, 'info', title(' — ruka'), `Sabse mehenga order **${r.top.who}** · ${r.top.priceText} each - min **₹${r.minPrice}** se kam. Nahi bechunga; har ${Math.round(T.backoffMax() / 1000)}s check karunga.`);
           task.waiting = true;
-        } else if (r.empty) task.last = 'storage khali';
+        } else if (r.empty) { task.last = 'storage khali'; task.waiting = false; }
         else {
           const d = r.delivered;
           task.waiting = false;
           task.ok++; task.items += d?.count || 0; task.money += d?.moneyValue || 0;
           task.last = `${d ? `${d.count} → ${d.money}` : `${r.stacks} stack`} · ${r.order.who} @ ${r.order.priceText}`;
-          if (task.ok === 1 || task.ok % 10 === 0 || task.once) {
-            say(season, 'ok', title(), [
-              `✅ Round **${task.rounds}**: ${d ? `**${d.count}** ${cfg.item || 'bone'} diye, mile **${d.money}**` : `**${r.stacks}** stack deliver kiye (chat me rakam nahi dikhi)`}`,
-              `🏷️ Order: **${r.order.who}** · ${r.order.priceText} each · ${Math.round(r.order.left)} aur chahiye`,
-              `📊 Ab tak: **${task.ok}** deliver · **${task.items}** items · ₹${Math.round(task.money).toLocaleString('en-IN')}`,
-            ].join('\n'));
-          }
+          const n = d?.count ?? r.items ?? 0;                                // order me ab kitna bhara / kitna baki
+          task.order = { who: r.order.who, price: r.order.price, priceText: r.order.priceText, total: r.order.total, filled: Math.min(r.order.total, r.order.delivered + n), left: Math.max(0, r.order.left - n) };
         }
       } else {
         task.fails++; task.totalFails++;
         task.last = `fail (${r.step}): ${r.error}`;
+        task.err = { step: r.step, msg: String(r.error || ''), at: Date.now() };       // card pe dikhta hai, agli success par hat jata hai
         // Kabhi band nahi hota: sab GUI band (mara ho to respawn), phir round shuru se. Log: streak ka pehla fail + har 10th.
         try { await b.runExclusive(async () => { if (!b.connected) return; await closeAll(b); if (b.dead) await b.refresh(); }); } catch { /* connection closing */ }
         const wait = backoff(task.fails);
@@ -388,7 +389,7 @@ function createRunner(deps) {
           say(season, 'warn', title(' — restart'), `Step **${r.step}**: ${r.error}\n🔁 Sab GUI band kiye - **${Math.round(wait / 1000)}s** baad shuru se (lagatar fail: **${task.fails}**). Loop band nahi hoga - rokna ho to \`/spawner off\``);
         }
       }
-      if (task.once) { tasks.delete(season); deps.onStop?.(season); break; }
+      if (task.once) { tasks.delete(season); deps.onStop?.(season, task); break; }
       task.phase = 'sleeping';
       await sleep(r.ok ? (r.waiting ? T.backoffMax() : r.empty ? Math.max(T.gap(), 15000) : T.gap()) : backoff(task.fails));
     }
@@ -397,7 +398,7 @@ function createRunner(deps) {
   /** @returns {{ok:true}|{ok:false,error}} */
   function start(season, { once = false } = {}) {
     if (tasks.has(season)) return { ok: false, error: 'pehle se chal raha hai' };
-    const task = { season, once, rounds: 0, ok: 0, fails: 0, totalFails: 0, items: 0, money: 0, last: '', phase: 'starting', since: Date.now() };
+    const task = { season, once, rounds: 0, ok: 0, fails: 0, totalFails: 0, items: 0, money: 0, last: '', order: null, err: null, phase: 'starting', since: Date.now() };
     tasks.set(season, task);
     const run = () => loop(task).catch((e) => {                              // andar ki galti bhi loop nahi maarti: 10s baad phir
       console.warn(`[Spawner:${season}] ${e.stack || e.message}`);

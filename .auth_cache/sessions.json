@@ -1,0 +1,156 @@
+{
+  "logChannelId": "1581548110964990084",
+  "guiLog": {
+    "channelId": "1581548089024708719",
+    "enabled": true,
+    "seasons": {}
+  },
+  "sessions": {
+    "bot1": {
+      "channelId": "1581548068241940652",
+      "server": {
+        "address": "bedrock.battlepie.net",
+        "port": 443,
+        "proxy": null
+      },
+      "online": true,
+      "account": {
+        "xuid": "2535423126047800",
+        "name": "bigbookq"
+      },
+      "guiMemory": {
+        "/tpa bigsus25": {
+          "at": 1797170683646,
+          "slots": [
+            {
+              "slot": 11,
+              "count": 1,
+              "label": "Cancel"
+            },
+            {
+              "slot": 13,
+              "count": 1,
+              "label": "BigSus25"
+            },
+            {
+              "slot": 15,
+              "count": 1,
+              "label": "Confirm"
+            }
+          ]
+        }
+      },
+      "hit": false,
+      "spawner": {
+        "item": "bone",
+        "on": true,
+        "pos": {
+          "x": -1740,
+          "y": 181,
+          "z": -6463
+        },
+        "min": 50
+      }
+    },
+    "bot2": {
+      "channelId": "1581665487610314833",
+      "server": {
+        "address": "bedrock.battlepie.net",
+        "port": 443,
+        "proxy": "149.88.106.73:19999"
+      },
+      "online": false,
+      "account": {
+        "xuid": "2535417173197733",
+        "name": "Sksky2038"
+      },
+      "guiMemory": {
+        "/tpa sksky111": {
+          "at": 1797170617448,
+          "slots": [
+            {
+              "slot": 11,
+              "count": 1,
+              "label": "Cancel"
+            },
+            {
+              "slot": 13,
+              "count": 1,
+              "label": "sksky111"
+            },
+            {
+              "slot": 15,
+              "count": 1,
+              "label": "Confirm"
+            }
+          ]
+        }
+      }
+    },
+    "bot3": {
+      "channelId": "1581983662537314314",
+      "server": {
+        "address": "bedrock.battlepie.net",
+        "port": 443,
+        "proxy": "158.173.247.130:19999"
+      },
+      "online": false,
+      "account": {
+        "xuid": "2535457589929195",
+        "name": "papu pelu7639"
+      }
+    },
+    "bot4": {
+      "channelId": "1583005297813889168",
+      "server": {
+        "address": "bedrock.battlepie.ner",
+        "port": 443,
+        "proxy": "161.123.241.15:19999"
+      },
+      "online": false,
+      "account": {
+        "xuid": "2535472302062456",
+        "name": "hast methun"
+      }
+    },
+    "bot5": {
+      "channelId": "1583012643055214602",
+      "server": {
+        "address": "bedrock.battlepie.net",
+        "port": 443,
+        "proxy": "167.17.64.22:19999"
+      },
+      "online": false,
+      "account": {
+        "xuid": "2535434710555288",
+        "name": "mahesh dalle870"
+      }
+    },
+    "bot6": {
+      "channelId": "1583020861995221183",
+      "server": {
+        "address": "bedrock.battlepie.net",
+        "port": 443,
+        "proxy": "185.164.175.81:19999"
+      },
+      "online": false,
+      "account": {
+        "xuid": "2535412721604163",
+        "name": "jhathan pakodu"
+      }
+    },
+    "bot7": {
+      "channelId": "1583067756486594570",
+      "server": {
+        "address": "bedrock.battlepie.net",
+        "port": 443,
+        "proxy": null
+      },
+      "online": false,
+      "account": {
+        "xuid": "2535434053547634",
+        "name": "muni bai01"
+      }
+    }
+  }
+}

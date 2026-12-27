@@ -1,0 +1,48 @@
+{
+  "bot1": {
+    "testing": {
+      "steps": [
+        {
+          "id": "2de66cec86",
+          "action": "cmd",
+          "value": "/tpaccept"
+        },
+        {
+          "id": "07104444ae",
+          "action": "gui",
+          "value": 0
+        }
+      ],
+      "trigger": {
+        "user": "sksky111",
+        "cmd": "Tpaa",
+        "paused": false
+      }
+    }
+  },
+  "bot3": {
+    "cherrysell": {
+      "steps": [
+        {
+          "id": "be98b3f179",
+          "action": "cmd",
+          "value": "/sell"
+        },
+        {
+          "id": "01fe7fd9e6",
+          "action": "putinv",
+          "value": "0-35"
+        },
+        {
+          "id": "3f518bcc65",
+          "action": "wait",
+          "value": 10
+        },
+        {
+          "id": "7090f7150e",
+          "action": "close"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "bot1": {
+    "mode": "one",
+    "id": "da66c3fc0c"
+  },
+  "bot2": {
+    "mode": "one",
+    "id": "c030cb54fe"
+  },
+  "bot3": {
+    "mode": "off"
+  },
+  "bot4": {
+    "mode": "one",
+    "id": "acea156274"
+  },
+  "bot5": {
+    "mode": "one",
+    "id": "da2a94d2b5"
+  },
+  "bot6": {
+    "mode": "one",
+    "id": "147d55db22"
+  },
+  "bot7": {
+    "mode": "one",
+    "id": "cc8cf58c20"
+  }
+}

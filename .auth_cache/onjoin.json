@@ -1,0 +1,86 @@
+[
+  {
+    "id": "da66c3fc0c",
+    "season": "bot1",
+    "time": 4,
+    "inv": 1,
+    "gui": 15
+  },
+  {
+    "id": "147d55db22",
+    "season": "bot6",
+    "time": 4,
+    "inv": 1,
+    "gui": 15
+  },
+  {
+    "id": "acea156274",
+    "season": "bot4",
+    "time": 4,
+    "inv": 1,
+    "gui": 15
+  },
+  {
+    "id": "da2a94d2b5",
+    "season": "bot5",
+    "time": 4,
+    "inv": 1,
+    "gui": 15
+  },
+  {
+    "id": "ea2f565463",
+    "season": "bot2",
+    "time": 4,
+    "cmd": "/server survival"
+  },
+  {
+    "id": "693e15bbd0",
+    "season": "bot1",
+    "time": 3,
+    "cmd": "/server survival"
+  },
+  {
+    "id": "c030cb54fe",
+    "season": "bot2",
+    "time": 3,
+    "inv": 1,
+    "gui": 15
+  },
+  {
+    "id": "ea59008f4a",
+    "season": "bot3",
+    "time": 3,
+    "cmd": "/surver survival"
+  },
+  {
+    "id": "e5dd996ace",
+    "season": "bot7",
+    "time": 3,
+    "cmd": "/surver survival"
+  },
+  {
+    "id": "8dfdda4a57",
+    "season": "bot6",
+    "time": 3,
+    "cmd": "/surver survival"
+  },
+  {
+    "id": "bdf1923009",
+    "season": "bot5",
+    "time": 3,
+    "cmd": "/surver survival"
+  },
+  {
+    "id": "83194eba63",
+    "season": "bot4",
+    "time": 3,
+    "cmd": "/surver survival"
+  },
+  {
+    "id": "cc8cf58c20",
+    "season": "bot7",
+    "time": 3,
+    "inv": 1,
+    "gui": 15
+  }
+]

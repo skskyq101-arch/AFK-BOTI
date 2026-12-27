@@ -88,6 +88,15 @@ async function btn(member, customId) {
   await sleep(20);
   return out;
 }
+async function modal(member, customId) {
+  let out = '';
+  const set = async (x) => { out += typeof x === 'string' ? x : unbox(x).content || ''; };
+  const i = { isAutocomplete: () => false, isButton: () => false, isStringSelectMenu: () => false, isModalSubmit: () => true, isChatInputCommand: () => false, customId, channelId: 'C1', member,
+    fields: { getTextInputValue: () => '55' }, replied: false, deferred: false, reply: set, update: set, editReply: set, followUp: set };
+  for (const f of handlers.interactionCreate) await f(i);
+  await sleep(20);
+  return out;
+}
 async function say(content, member, extra = {}) {
   const reacts = [];
   const msg = { author: { bot: false, id: 'U1' }, content, channelId: 'C1', member, guild: extra.guild, react: async (e) => reacts.push(e), reply: async () => {} };
@@ -139,6 +148,12 @@ async function say(content, member, extra = {}) {
   assert.ok(/control role/.test(await btn(bad, 'sync:all')), 'sync panel All blocked');
   assert.ok(/control role/.test(await btn(bad, 'sync:off')), 'sync panel OFF blocked');
   assert.ok(!/control role/.test(await btn(good, 'sync:show')), 'sync panel allowed');
+  assert.ok(/control role/.test(await btn(bad, 'sp:off:bot1')), 'spawner card Stop blocked');
+  assert.ok(/control role/.test(await btn(bad, 'sp:on:bot1')), 'spawner card Start blocked');
+  assert.ok(/control role/.test(await btn(bad, 'sp:edit:bot1')), 'spawner Edit blocked');
+  assert.ok(/control role/.test(await btn(bad, 'sp:eset:bot1')), 'spawner Item/Min blocked');
+  assert.ok(/control role/.test(await btn(bad, 'sp:eclear:bot1')), 'spawner Clear spawner blocked');
+  assert.ok(/control role/.test(await modal(bad, 'sp:modal:bot1')), 'spawner Item/Min pop-up submit blocked');
   assert.ok(/control role/.test(await btn(bad, 'oj:off:bot1')), 'onjoin panel off blocked');
   assert.ok(/control role/.test(await btn(bad, 'oj:alloff:-')), 'onjoin panel all-off blocked');
   assert.ok(!/control role/.test(await btn(good, 'oj:show:bot1')), 'onjoin panel allowed');

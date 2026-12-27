@@ -21,7 +21,7 @@
  *   /sync                  panel: bots chuno (dropdown) / All bots / Sync OFF - ek ke channel ka command sab synced par chale (sync.js, save nahi hota)
  *   /status                bot ki poori status: username, server, proxy, uptime, potion, zinda/mara + mods ✅/❌
  *   /hit [on|off]          auto-hit: har 1.5s left-click (paas ka mob maaro); dobara /hit = band. Card me Start/Stop button
- *   /spawner [on|off|once] virtual spawner ka loot collect -> /orders me sabse mehenga order -> deliver, loop (spawner.js)
+ *   /spawner                virtual spawner ka card panel (Start/Stop/Once/Edit): loot collect -> /orders me sabse mehenga order -> deliver, loop (spawner.js)
  *
  * Chat bridge: whatever is typed in a season's channel goes to Minecraft through that
  * season's bot ("/cmd" = command, anything else = chat). In-game chat is mirrored back.
@@ -163,14 +163,7 @@ function buildCommands() {
       .addStringOption((o) => o.setName('mode').setDescription('on / off (khali = ulta kar do: chal raha ho to band, band ho to shuru)').setRequired(false)
         .addChoices({ name: 'on', value: 'on' }, { name: 'off', value: 'off' }))
       .addStringOption(session),
-    new SlashCommandBuilder().setName('spawner').setDescription('Spawner loot -> /orders ka sabse mehenga order, deliver, loop - dobara /spawner = band')
-      .addStringOption((o) => o.setName('mode').setDescription('on = loop · off = band · once = ek round (khali = ulta kar do)').setRequired(false)
-        .addChoices({ name: 'on - loop', value: 'on' }, { name: 'off - band', value: 'off' }, { name: 'once - ek round', value: 'once' }))
-      .addStringOption((o) => o.setName('item').setDescription('Loot ka naam /orders ke liye (default: bone)').setRequired(false))
-      .addIntegerOption((o) => o.setName('min').setDescription(`Min ₹/each - isse saste order ko nahi bechega (default ${spawner.T.minPrice()}, save hota hai)`).setRequired(false).setMinValue(1).setMaxValue(1000000000))
-      .addIntegerOption((o) => o.setName('x').setDescription('Spawner X (x y z khali = saved, ya bot jahan dekh raha hai)').setRequired(false).setMinValue(-30000000).setMaxValue(30000000))
-      .addIntegerOption((o) => o.setName('y').setDescription('Spawner Y').setRequired(false).setMinValue(-30000000).setMaxValue(30000000))
-      .addIntegerOption((o) => o.setName('z').setDescription('Spawner Z').setRequired(false).setMinValue(-30000000).setMaxValue(30000000))
+    new SlashCommandBuilder().setName('spawner').setDescription('Spawner card panel: Start / Stop / Once / Edit (item, min, spawner position) - sab buttons se')
       .addStringOption(session),
     new SlashCommandBuilder().setName('removeseason').setDescription('Delete a season (the bot leaves first)').addStringOption(session),
     new SlashCommandBuilder().setName('seasons').setDescription('Dashboard: every season - account, server, proxy, uptime'),
@@ -667,14 +660,22 @@ async function startDiscord() {
   const SPAWNER_COLOR = { ok: COLORS.ok, warn: COLORS.warn, error: COLORS.error, info: COLORS.info };
   const spawnerCfg = (n) => ({ item: 'bone', ...(sessionOf(n)?.spawner || {}) });
   const setSpawnerCfg = (n, patch) => { if (!sessionOf(n)) return; sessionOf(n).spawner = { ...spawnerCfg(n), ...patch }; persist(); };
+  const clearSpawnerPos = (n) => { const c = { ...spawnerCfg(n) }; delete c.pos; if (sessionOf(n)) { sessionOf(n).spawner = c; persist(); } };
+  const spawnerLast = new Map();                     // season -> aakhri band hua run (sirf OFF card ke numbers ke liye, memory me)
   const spawnerRunner = spawner.createRunner({
     getBot: (n) => bots.get(n),
     canStart: (n) => !(onjoinActive.get(n) > 0) && !macroRunner.status(n).task,
     say: (n, level, title, text) => queueTo(data.logChannelId || sessionOf(n)?.channelId, box({ color: SPAWNER_COLOR[level] || COLORS.info, title, description: text, footer: ctxLine(n) })),
     getCfg: spawnerCfg,
     savePos: (n, pos) => setSpawnerCfg(n, { pos }),
-    onStop: (n) => setSpawnerCfg(n, { on: false }),
+    onStop: (n, t) => { setSpawnerCfg(n, { on: false }); if (t) spawnerLast.set(n, { ...t, stoppedAt: Date.now() }); },
   });
+  /** Is bot par macro ya /spawner chal raha ho to kaaran (text), warna null. Synced /guiclick aur macro fan-out me skip ke liye. */
+  const busyWhy = (n) => {
+    const m = macroRunner.status(n).task?.name;
+    return m ? `macro **${m}** chal raha - \`/macro stop\`` : spawnerRunner.isRunning(n) ? '`/spawner` chal raha - `/spawner off`' : null;
+  };
+  const spawnerBusy = (n) => (spawnerRunner.isRunning(n) ? '`/spawner` chal raha - `/spawner off`' : null);
   const macroLines = (season, name) => {
     const m = macro.get(season, name);
     if (!m) return '_macro nahi mila_';
@@ -818,11 +819,12 @@ async function startDiscord() {
   function macroStart(sn, name, opts, peers) {
     if (!macro.get(sn, name)) return { error: `❌ Macro **${name}** nahi mila - \`/macro set name:${name}\` se banao (ya \`/macro list\`).` };
     if (!bots.get(sn).isOnline()) return { error: `❌ **${sn}** online nahi hai - pehle \`/join\`.` };
+    if (spawnerRunner.isRunning(sn)) return { error: `⛔ **${sn}**: \`/spawner\` chal raha hai - pehle \`/spawner off\`, phir macro.` };
     const r = macroRunner.start(sn, name, opts);
     if (!r.ok) return { error: `❌ ${r.error}.` };
     const label = { once: 'ek baar', every: `har ${fmtDur(opts.everyMs)} par (round khatam hone ke baad)`, full: 'inventory full hote hi' }[opts.mode];
     const what = `\`/macro run ${name}\` - ${label}`;
-    const note = fanOut(sn, peers, what, (n) => { const pr = macroRunner.start(n, name, opts); if (!pr.ok) throw new Error(pr.error); });
+    const note = fanOut(sn, peers, what, (n) => { const pr = macroRunner.start(n, name, opts); if (!pr.ok) throw new Error(pr.error); }, spawnerBusy);
     return { text: `▶️ **${sn}**: macro **${name}** shuru (${label}). Result / errors **${data.logChannelId ? 'log channel' : 'is channel'}** me aayenge. Rokne ke liye \`/macro stop\`.${note}` };
   }
   /** In-game chat trigger save karo (sn + saathi jinke paas ye macro hai). */
@@ -904,7 +906,7 @@ async function startDiscord() {
     });
     bot.on('chat', (c) => push(chan(), formatChat(c)));       // game chat plain
     bot.on('chat', (c) => handleSc(name, bot, c));           // /sc: configured player + exact command -> action
-    bot.on('chat', (c) => { try { macroRunner.onChat(name, bot, c); } catch (e) { console.warn(`[Macro:${name}] chat trigger: ${e.message}`); } });   // /macro run -> In-game chat
+    bot.on('chat', (c) => { try { if (!spawnerRunner.isRunning(name)) macroRunner.onChat(name, bot, c); } catch (e) { console.warn(`[Macro:${name}] chat trigger: ${e.message}`); } });   // /macro run -> In-game chat
 
     // GUI info: lastGui hamesha updated rehta hai (suggestions ke liye); print sirf /setguilog ke baad (hamesha ON)
     let contentAnnounced = false;
@@ -926,7 +928,7 @@ async function startDiscord() {
       const busy = (onjoinActive.get(name) || 0) > 0 || !!macroRunner.status(name).task || spawnerRunner.isRunning(name);                  // /onjoin / macro chal raha ho to buttons nahi (unka apna click chal raha hota hai)
       const panel = guiOn() && chan() && !busy ? guiPanel(name, lastGui.get(name), line) : null;      // wahi blue box + slot-naam ke buttons (ek message)
       if (panel) queueTo(chan(), panel);
-      else if (differs) queueTo(chan(), `🪟 ${line}`);
+      else if (differs && !spawnerRunner.isRunning(name)) queueTo(chan(), `🪟 ${line}`);   // /spawner har round me ~6 GUI kholta hai - ye line bhi spam hoti thi
     });
     bot.on('containerClose', () => {
       const prev = lastGui.get(name);
@@ -1029,10 +1031,12 @@ async function startDiscord() {
     return parts.length ? `\n🔗 sync: ${parts.join(' · ')}` : '';
   }
   /** `run(peer)` har online saathi par (parallel, intezaar nahi). Offline wale skip. @returns note for the origin reply */
-  function fanOut(origin, peers, what, run) {
+  function fanOut(origin, peers, what, run, busy) {
     const ran = []; const skipped = [];
     for (const n of peers) {
       if (!bots.get(n).isOnline()) { skipped.push(`${n} (offline)`); queueTo(chanOf(n), `🔗 sync: **${origin}** se ${what} - **skip**, bot offline hai.`); continue; }
+      const why = busy?.(n);                                              // macro / /spawner chal raha: us bot par nahi chalega
+      if (why) { skipped.push(`${n} (${why})`); queueTo(chanOf(n), `🔗 sync: **${origin}** se ${what} - **skip**, ${why}.`); continue; }
       ran.push(n);
       syncLine(n, origin, what);
       Promise.resolve().then(() => run(n)).catch((e) => {
@@ -1356,6 +1360,150 @@ async function startDiscord() {
   }
 
   /** Status card: state, counters, last mob - with a Start/Stop and a Refresh button. */
+  // ── /spawner card: Start / Stop / Once / Refresh (numbers = wahi jo log me aate hain) ──────────────────
+  const spCardTimers = new Map();                    // season -> { timer, msg, until, sig } - sirf memory, ek season ka ek hi
+  const spCardMs = () => { const v = process.env.SPAWNER_CARD_MS; return v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : 6000; };
+  const inr = (n) => `₹${Math.round(n || 0).toLocaleString('en-IN')}`;
+  const short = (n) => { const v = Number(n) || 0; for (const [d, u] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) if (v >= d) return `${+(v / d).toFixed(2)}${u}`; return String(Math.round(v)); };
+  function spawnerCard(name, notice) {
+    const t = spawnerRunner.status(name);
+    const s = t || spawnerLast.get(name) || null;      // chal raha ho to live, band ho to pichhla run
+    const cfg = spawnerCfg(name);
+    const online = !!bots.get(name)?.isOnline();
+    const state = !t ? '🔴 **OFF**'
+      : !online ? '🟡 **ON** — bot offline, join (aur /onjoin) ke baad shuru'
+      : t.waiting ? '🟡 **ON** — ruka hai (sabse accha order min se sasta)'
+      : t.phase === 'waiting' ? '⏳ **ON** — /onjoin ya macro khatam hone ka intezaar'
+      : t.phase === 'sleeping' ? '😴 **ON** — agle round ka intezaar'
+      : '🟢 **ON** — chal raha hai';
+    const mins = (ms) => { const m = Math.max(0, Math.floor(ms / 60000)); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };   // minute tak - warna har 6s card badalta
+    // ek hi line me sab numbers (horizontal) - wahi jo log me aate hain
+    const strip = s ? [`🔁 **${s.rounds}** round`, `📦 **${s.ok}** deliver`, `🦴 **${s.items}** items`, `💰 **${inr(s.money)}** mila`, ...(s.fails ? [`⚠️ **${s.fails}** fail`] : [])].join('  ·  ') : '_Abhi tak koi run nahi._';
+    const o = s?.order;                                // kiska order bhar raha hai, kitna bhara / baki (spawner ne order ke lore se padha)
+    const orderLine = o ? `🏷️ ${t ? 'Order' : 'Aakhri order'}: **${o.who}** · ${o.priceText} each — **${short(o.filled)}** / **${short(o.total)}** bhara${o.total > 0 ? ` (${Math.floor((o.filled / o.total) * 100)}%)` : ''} · **${short(o.left)}** baki` : null;
+    const errLine = s?.err ? `🚨 **Error** (\`${s.err.step}\`): ${s.err.msg.slice(0, 250)}${s.fails > 1 ? ` — lagatar **${s.fails}** fail` : ''}` : null;
+    const embed = {
+      title: `🦴 /spawner — ${name}`,
+      color: !t ? COLORS.error : online && !t.waiting ? COLORS.ok : COLORS.warn,
+      description: [notice, state, !t && s ? '_Pichhle run ke numbers:_' : null, strip, orderLine, errLine || (s?.last ? `📝 ${s.last.slice(0, 200)}` : null)].filter(Boolean).join('\n'),
+      fields: [
+        { name: '⌛ Chala', value: s ? mins((s.stoppedAt || Date.now()) - s.since) : '—', inline: true },
+        { name: '🏷️ Item · min', value: `\`${cfg.item}\` · ₹${cfg.min || spawner.T.minPrice()}`, inline: true },
+        { name: '📍 Spawner', value: cfg.pos ? `${cfg.pos.x} ${cfg.pos.y} ${cfg.pos.z}` : 'jahan bot dekh raha hai', inline: true },
+      ],
+      footer: { text: `${ctxLine(name) || name}${spCardMs() > 0 ? ` · auto ${spCardMs() / 1000}s` : ''}` },
+    };
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`sp:on:${name}`).setLabel('Start').setEmoji('▶️').setStyle(ButtonStyle.Success).setDisabled(!!t),
+      new ButtonBuilder().setCustomId(`sp:off:${name}`).setLabel('Stop').setEmoji('⏹️').setStyle(ButtonStyle.Danger).setDisabled(!t),
+      new ButtonBuilder().setCustomId(`sp:once:${name}`).setLabel('Once').setEmoji('1️⃣').setStyle(ButtonStyle.Secondary).setDisabled(!!t),
+      new ButtonBuilder().setCustomId(`sp:edit:${name}`).setLabel('Edit').setEmoji('✏️').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`sp:show:${name}`).setLabel('Refresh').setEmoji('🔄').setStyle(ButtonStyle.Secondary),
+    );
+    return { embeds: [embed], components: [row] };
+  }
+
+  /** Edit panel (sirf aapko dikhta hai): item / min / spawner position. Item-Min = pop-up, Clear spawner = position hata do. */
+  function spawnerEditPanel(name, notice) {
+    const cfg = spawnerCfg(name);
+    const embed = {
+      title: `✏️ /spawner edit — ${name}`,
+      color: COLORS.info,
+      description: [notice, 'Naya **item** ya **min ₹/each** likhne ke liye **Item / Min** dabao. Sirf min likhoge to wahi item rahega, sirf item likhoge to min wahi rahega. Agle round se lagu.'].filter(Boolean).join('\n'),
+      fields: [
+        { name: '🏷️ Item', value: `\`${cfg.item}\``, inline: true },
+        { name: '💸 Min ₹/each', value: `₹${cfg.min || spawner.T.minPrice()}`, inline: true },
+        { name: '📍 Spawner', value: cfg.pos ? `${cfg.pos.x} ${cfg.pos.y} ${cfg.pos.z}` : 'saved nahi - bot jahan dekh raha hai', inline: true },
+      ],
+      footer: { text: 'Spawner hatao = position clear; agli baar spawner chalne par bot jis block ko dekh raha ho use click karke position khud save kar leta hai.' },
+    };
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`sp:eset:${name}`).setLabel('Item / Min').setEmoji('✏️').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId(`sp:eclear:${name}`).setLabel('Clear spawner').setEmoji('🧹').setStyle(ButtonStyle.Danger).setDisabled(!cfg.pos),
+    );
+    return { embeds: [embed], components: [row] };
+  }
+
+  function stopSpawnerCard(name) { const c = spCardTimers.get(name); if (c) { clearInterval(c.timer); spCardTimers.delete(name); } }
+  /** Card apne aap refresh (har SPAWNER_CARD_MS, default 6s, 0 = band). Sirf chalte spawner par, max 30 min (click se phir badhta hai); edit fail / band = ruk jata hai. */
+  function armSpawnerCard(name, msg) {
+    stopSpawnerCard(name);
+    const ms = spCardMs();
+    if (!msg || typeof msg.edit !== 'function' || !(ms > 0) || !spawnerRunner.isRunning(name)) return;
+    const c = { msg, until: Date.now() + 30 * 60 * 1000, sig: null };
+    c.timer = setInterval(async () => {
+      if (Date.now() > c.until || spCardTimers.get(name) !== c) return stopSpawnerCard(name);
+      try {
+        const card = spawnerCard(name);
+        const sig = JSON.stringify(card.embeds[0]);
+        if (sig !== c.sig) { c.sig = sig; await c.msg.edit(card); }          // kuchh badla hi nahi to edit nahi
+      } catch { return stopSpawnerCard(name); }                              // message delete / permission - chup-chap ruk jao
+      if (!spawnerRunner.isRunning(name)) stopSpawnerCard(name);
+    }, ms);
+    c.timer.unref?.();
+    spCardTimers.set(name, c);
+  }
+
+  /** on / once / off - slash command aur card ke buttons dono yahi chalate hain. @returns {{error}|{notice}} */
+  function spawnerApply(name, mode) {
+    if (mode === 'off') {
+      const t = spawnerRunner.stop(name);
+      setSpawnerCfg(name, { on: false });
+      if (t) spawnerLast.set(name, { ...t, stoppedAt: Date.now() });
+      return { notice: t ? '⏹️ Band kiya.' : 'ℹ️ Chal hi nahi raha tha.' };
+    }
+    const m = macroRunner.status(name).task?.name;
+    if (m) return { error: `⛔ **${name}**: macro **${m}** chal raha hai - pehle \`/macro stop\`, phir \`/spawner\`.` };
+    const once = mode === 'once';
+    if (!once) setSpawnerCfg(name, { on: true });
+    if (spawnerRunner.isRunning(name)) return { notice: once ? 'ℹ️ Loop pehle se chal raha hai (once alag se nahi chalta).' : 'ℹ️ Pehle se ON.' };
+    const r = spawnerRunner.start(name, { once });
+    if (!r.ok) return { error: `❌ ${r.error}` };
+    return { notice: once ? '1️⃣ Ek round shuru.' : '▶️ ON kiya.' };
+  }
+
+  async function handleSpawnerButton(i) {
+    if (!hasRole(i)) return reply(i, '⛔ You need the control role to use this bot. (Control role chahiye - admin se role maango.)');
+    const [, act, ...rest] = String(i.customId).split(':');
+    const name = rest.join(':');
+    if (!bots.has(name)) return i.update({ content: `❌ Season **${name}** ab nahi hai.`, embeds: [], components: [] });
+    if (act === 'edit') return i.reply({ ...spawnerEditPanel(name), flags: EPHEMERAL });
+    if (act === 'eset') {
+      const cfg = spawnerCfg(name);
+      return i.showModal(new ModalBuilder().setCustomId(`sp:modal:${name}`).setTitle(`Spawner - ${name}`.slice(0, 45)).addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('item').setLabel('Item (jo /orders me bechna hai)').setStyle(TextInputStyle.Short).setValue(cfg.item).setPlaceholder('bone').setRequired(false).setMaxLength(40)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('min').setLabel('Min ₹ per item (isse saste nahi bechega)').setStyle(TextInputStyle.Short).setValue(String(cfg.min || spawner.T.minPrice())).setPlaceholder('40').setRequired(false).setMaxLength(12))));
+    }
+    if (act === 'eclear') {
+      clearSpawnerPos(name);
+      return i.update(spawnerEditPanel(name, '🧹 Spawner position hata di. Ab `/spawner` chalte waqt bot jis block ko dekh raha hoga use click karega aur position **khud save** kar lega - bot ko spawner ki taraf dekhne do.'));
+    }
+    const r = act === 'on' || act === 'off' || act === 'once' ? spawnerApply(name, act) : {};
+    await i.update(spawnerCard(name, r.error || r.notice));
+    armSpawnerCard(name, i.message);
+  }
+
+  /** Item / Min pop-up submit. Khali = wahi rehta hai. */
+  async function handleSpawnerModal(i) {
+    if (!hasRole(i)) return reply(i, '⛔ You need the control role to use this bot. (Control role chahiye - admin se role maango.)');
+    const name = String(i.customId).split(':').slice(2).join(':');
+    if (!bots.has(name)) return reply(i, `❌ Season **${name}** ab nahi hai.`);
+    const item = String(i.fields.getTextInputValue('item') || '').trim().toLowerCase();
+    const minRaw = String(i.fields.getTextInputValue('min') || '').replace(/[₹,\s]/g, '');
+    if (item && (item.length > 40 || /[^a-z0-9 _-]/.test(item))) return reply(i, '❌ Item sirf naam, jaise `bone`.');
+    if (minRaw && (!/^\d{1,10}$/.test(minRaw) || Number(minRaw) < 1 || Number(minRaw) > 1000000000)) return reply(i, '❌ Min sirf number, jaise `50` (1 se 1000000000).');
+    const cfg = spawnerCfg(name);
+    const patch = {};
+    if (item && item !== cfg.item) patch.item = item;
+    if (minRaw && Number(minRaw) !== (cfg.min || spawner.T.minPrice())) patch.min = Number(minRaw);
+    if (Object.keys(patch).length) setSpawnerCfg(name, patch);
+    const notice = Object.keys(patch).length
+      ? `✅ ${[patch.item ? `item **${patch.item}**` : null, patch.min ? `min **₹${patch.min}**` : null].filter(Boolean).join(' · ')} set - agle round se lagu.`
+      : 'ℹ️ Kuchh nahi badla.';
+    const panel = spawnerEditPanel(name, notice);
+    return (typeof i.isFromMessage === 'function' && !i.isFromMessage()) ? i.reply({ ...panel, flags: EPHEMERAL }) : i.update(panel);
+  }
+
   function hitCard(name) {
     const bot = bots.get(name);
     const s = bot.autoHit || { on: false, hits: 0, swings: 0, last: null };
@@ -1460,7 +1608,8 @@ async function startDiscord() {
       const isMacroUi = String(i.customId || '').startsWith('macro:');
       const isGuiPanel = /^gcs?:/.test(String(i.customId || ''));
       const isOnjoinUi = String(i.customId || '').startsWith('oj:');
-      const label = i.commandName ? `/${i.commandName}` : isMacroUi ? '/macro' : isGuiPanel ? '/guiclick' : isOnjoinUi ? '/onjoin' : '/sync';     // har reply rang wale box me
+      const isSpawnerUi = String(i.customId || '').startsWith('sp:');
+      const label = i.commandName ? `/${i.commandName}` : isMacroUi ? '/macro' : isGuiPanel ? '/guiclick' : isOnjoinUi ? '/onjoin' : isSpawnerUi ? '/spawner' : '/sync';     // har reply rang wale box me
       for (const method of ['reply', 'editReply', 'followUp', 'update']) {
         const original = i[method]?.bind(i);
         if (original) i[method] = (payload) => original(withTag(ui.boxed(payload, label), syncTag(i)));
@@ -1468,6 +1617,8 @@ async function startDiscord() {
       if ((i.isStringSelectMenu?.() && i.customId === 'sync:pick') || (i.isButton?.() && /^sync:(all|off|show)$/.test(String(i.customId)))) return await handleSyncPanel(i);
       if (isMacroUi && (i.isStringSelectMenu?.() || i.isModalSubmit?.())) return await handleMacroUi(i);
       if (i.isButton?.() && String(i.customId).startsWith('hit:')) return await handleHitButton(i);
+      if (i.isButton?.() && String(i.customId).startsWith('sp:')) return await handleSpawnerButton(i);
+      if (isSpawnerUi && i.isModalSubmit?.()) return await handleSpawnerModal(i);
       if (i.isButton?.() && isOnjoinUi) return await handleOnjoinPanel(i);
       if ((i.isButton?.() && String(i.customId).startsWith('gc:')) || (i.isStringSelectMenu?.() && String(i.customId).startsWith('gcs:'))) return await handleGuiPanelClick(i);
       if (!i.isChatInputCommand()) return;
@@ -1567,13 +1718,7 @@ async function startDiscord() {
           const macroOn = (n) => macroRunner.status(n).task?.name;           // macro chal raha ho to /guiclick nahi chalta
           if (macroOn(name)) return reply(i, `⛔ **${name}**: macro **${macroOn(name)}** chal raha hai - pehle \`/macro stop\`, phir \`/guiclick\`.`);
           if (spawnerRunner.isRunning(name)) return reply(i, `⛔ **${name}**: \`/spawner\` chal raha hai (GUI uske haath me) - pehle \`/spawner off\`, phir \`/guiclick\`.`);
-          const allPeers = peersFor(i);
-          const peers = allPeers.filter((n) => !macroOn(n));
-          const blocked = allPeers.filter((n) => macroOn(n)).map((n) => `${n} (macro **${macroOn(n)}** chal raha - \`/macro stop\`)`);
-          const spread = () => {
-            const base = fanOut(name, peers, `\`/guiclick ${target} slot:${slot}\``, (n) => peerClick(n, target, slot));
-            return blocked.length ? `${base || '\n🔗 sync: '}${base ? ' · ' : ''}skip: ${blocked.join(', ')}` : base;
-          };
+          const spread = () => fanOut(name, peersFor(i), `\`/guiclick ${target} slot:${slot}\``, (n) => peerClick(n, target, slot), busyWhy);   // macro / /spawner wale saathi skip
           if (!bot.isOnline()) return reply(i, `⚠️ **${name}** online nahi hai - pehle \`/join\`.${spread()}`);
           await i.deferReply();
 
@@ -1630,45 +1775,18 @@ async function startDiscord() {
         case 'spawner': {
           const name = seasonOf(i);
           if (!name || !bots.has(name)) return reply(i, '❌ Is channel me koi season nahi.');
-          const mode = i.options.getString('mode') || (spawnerRunner.isRunning(name) ? 'off' : 'on');
-          const xyz = ['x', 'y', 'z'].map((k) => i.options.getInteger(k));
-          const given = xyz.filter((v) => v !== null).length;
-          if (given && given < 3) return reply(i, '❌ `x` `y` `z` teeno do, ya teeno khali chhodo (khali = saved jagah, ya bot jahan dekh raha hai).');
-          const item = (i.options.getString('item') || '').trim().toLowerCase();
-          if (item && (item.length > 40 || /[^a-z0-9 _-]/.test(item))) return reply(i, '❌ `item` sirf naam, jaise `bone`.');
-          if (given) setSpawnerCfg(name, { pos: { x: xyz[0], y: xyz[1], z: xyz[2] } });
-          if (item) setSpawnerCfg(name, { item });
-          const min = i.options.getInteger('min');
-          if (min) setSpawnerCfg(name, { min });
-          const cfg = spawnerCfg(name);
-          const where = cfg.pos ? `spawner @ **${cfg.pos.x} ${cfg.pos.y} ${cfg.pos.z}**` : 'spawner = **jahan bot dekh raha hai** (pehli baar mila to save ho jayega)';
-          if (mode === 'off') {
-            const t = spawnerRunner.stop(name);
-            setSpawnerCfg(name, { on: false });
-            return i.reply({ embeds: [{ color: COLORS.error, title: `⏹️ ${name} — /spawner OFF`, description: t ? `Band. **${t.ok}** deliver · **${t.items}** ${cfg.item} · ₹${Math.round(t.money).toLocaleString('en-IN')} · ${fmtDur(Date.now() - t.since)} chala${t.last ? `\nAakhri: ${t.last}` : ''}` : 'Chal hi nahi raha tha.' }] });
-          }
-          const once = mode === 'once';
-          if (!once) setSpawnerCfg(name, { on: true });
-          const r = spawnerRunner.isRunning(name) ? { ok: true, already: true } : spawnerRunner.start(name, { once });
-          if (!r.ok) return reply(i, `❌ ${r.error}`);
-          const online = bots.get(name).isOnline();
-          return i.reply({ embeds: [{
-            color: online ? COLORS.ok : COLORS.warn,
-            title: `🦴 ${name} — /spawner ${once ? 'ek round' : r.already ? 'pehle se ON' : 'ON'}`,
-            description: [
-              `${where} · item **${cfg.item}** · min **₹${cfg.min || spawner.T.minPrice()}**/each`,
-              'Spawner Storage → Collect → `/orders ' + cfg.item + '` → sabse zyada ₹/each order → Deliver → Confirm' + (once ? '' : ` · har round ke baad ${spawner.T.gap() / 1000}s`),
-              online ? '' : '🟡 Bot abhi offline - join (aur /onjoin) ke baad shuru',
-              'Band: `/spawner off`',
-            ].filter(Boolean).join('\n'),
-            footer: ctxLine(name) ? { text: ctxLine(name) } : undefined,
-          }] });
+          await i.reply(spawnerCard(name));                                       // sab control card ke buttons se (Start / Stop / Once / Edit)
+          let msg = null;
+          try { msg = await i.fetchReply?.(); } catch { /* card bina auto-refresh ke bhi chalta hai */ }
+          armSpawnerCard(name, msg);
+          return;
         }
 
         case 'removeseason': {
           const name = seasonOf(i);
           if (!name || !bots.has(name)) return reply(i, '❌ No such season.');
           spawnerRunner.stop(name);
+          stopSpawnerCard(name); spawnerLast.delete(name);
           cancelPendingJoin(name);
           cancelOnjoin(name);
           onjoin.remove(name, '*');
