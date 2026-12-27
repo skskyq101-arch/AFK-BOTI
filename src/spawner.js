@@ -25,8 +25,10 @@ const T = {
   openWait: () => num('SPAWNER_OPEN_WAIT_MS', 90000),   // spawner ka GUI itni der tak na khule to sab band karke shuru se
   reclick: () => num('SPAWNER_RECLICK_MS', 15000),      // us dauran har itne ms par spawner pe dobara right-click
   backoffMax: () => num('SPAWNER_BACKOFF_MAX_MS', 60000), // fail ke baad restart se pehle max itna ruko (1 fail = gap, 2 = 2x gap ...)
-  minPrice: () => num('SPAWNER_MIN_PRICE', 1),
-  closeWait: () => num('SPAWNER_CLOSE_WAIT_MS', 700),   // GUI band karne ke baad server ka naya GUI (Confirm/Deliver loop) pakadne ka wait      // isse sasta order kabhi nahi (₹0.01 waale orders me loot na lute)
+  minPrice: () => num('SPAWNER_MIN_PRICE', 40),
+  closeWait: () => num('SPAWNER_CLOSE_WAIT_MS', 700),
+  syncWait: () => num('SPAWNER_SYNC_WAIT_MS', 3000),     // Deliver se pehle: cursor khali + inventory se loot gaya - itni der tak ruko
+  retryGap: () => num('SPAWNER_RETRY_MS', 1000),         // Deliver / Confirm "error" par dobara click se pehle   // GUI band karne ke baad server ka naya GUI (Confirm/Deliver loop) pakadne ka wait      // isse sasta order kabhi nahi (₹0.01 waale orders me loot na lute)
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -171,12 +173,59 @@ async function round(bot, cfg, hooks = {}) {
   const fail = (error) => ({ ok: false, error, step });
   const gone = () => !alive() || !bot.connected;
   const close = async () => { if (bot.getOpenContainer?.()) await closeAll(bot); };
+  // Server (Geyser) har stack pehle CURSOR (ui slot 0) pe rakhta hai, phir GUI me; "cursor khali" update der se aata hai.
+  // Cursor par maal ho tab Deliver click "error" deta hai (live: har 2nd round). Isliye cursor ki khabar rakhte hain.
+  // Kabhi aakhri (chhota) stack server ke cursor pe hi atak jata hai aur kabhi khali nahi hota - tab use khud GUI ke khali slot me rakhte hain.
+  let cursor = 0; let cursorItem = null;
+  const onSlot = (p) => { if ((p?.window_id === 'ui' || Number(p?.window_id) === 124) && Number(p?.slot) === 0) { cursorItem = p?.item || null; cursor = Number(p?.item?.network_id) ? (Number(p.item.count) || 1) : 0; } };
+  const client = bot.client;
+  client?.on?.('inventory_slot', onSlot);
+  const synced = async (sources) => {                                      // cursor khali + jo slots daale wo inventory me khali
+    const end = Date.now() + T.syncWait();
+    while (Date.now() < end && !gone()) {
+      if (!cursor && sources.every((k) => gui.isEmptySlot(bot.inventory?.slots?.[k]))) return true;
+      await sleep(100);
+    }
+    return false;
+  };
+  /** Cursor pe atka stack -> Deliver GUI ka pehla khali slot (item_stack_request place cursor -> container). @returns {boolean} cursor khali hua */
+  const dropCursor = async () => {
+    if (!cursor || !cursorItem) return !cursor;
+    const oc = bot.getOpenContainer?.();
+    const d = findSlot(oc, RE.deliver);
+    if (d < 0) return false;
+    const dest = (oc.slots || []).findIndex((x, k) => k < d - (d % 9) && gui.isEmptySlot(x));
+    if (dest < 0) return false;
+    const si = (c, sl, id) => ({ slot_type: { container_id: c, dynamic_container_id: undefined }, slot: sl, stack_id: id });
+    try {
+      await locked(async () => {
+        const reqId = await bot.sendItemStackRequest([{ type_id: 'place', count: cursor, source: si('cursor', 0, gui.stackIdOf(cursorItem)), destination: si('container', dest, 0) }]);
+        await gui.waitForEvent(bot, 'itemStackResponse', (p) => (p?.responses || []).some((r) => String(r.request_id) === String(reqId)), 3000);
+        return true;
+      });
+    } catch { return false; }
+    const end = Date.now() + T.syncWait();
+    while (cursor && Date.now() < end && !gone()) await sleep(100);
+    return !cursor;
+  };
   const click = async (slot, what) => {
     const it = bot.getOpenContainer?.()?.slots?.[slot];
     if (isDanger(it)) return `${what}: slot ${slot} ("${norm(gui.itemDisplayName(it))}") sell/drop jaisa button hai - click NAHI kiya (fail-safe)`;
     const r = await locked(() => gui.clickSlotOnce(bot, slot));
     if (!r) return 'cancelled';
     return r.ok ? null : `${what} click fail: ${r.error || r.status}`;
+  };
+  /** Server ne "error" diya (cursor / state abhi sync nahi) to thoda ruk ke dobara - max 3 baar, sirf jab wahi button abhi bhi khula ho. */
+  const clickRetry = async (slot, what, re, sources = []) => {
+    let e = null;
+    for (let k = 0; k < 3; k++) {
+      e = await click(slot, what);
+      if (!e || e === 'cancelled' || !/: error$/.test(e)) return e;
+      await sleep(T.retryGap());
+      if (!(await synced(sources))) await dropCursor();
+      if (gone() || findSlot(bot.getOpenContainer?.(), re) !== slot) return e;
+    }
+    return e;
   };
   try {
     if (!bot.connected) return fail('bot connected nahi hai');
@@ -220,9 +269,14 @@ async function round(bot, cfg, hooks = {}) {
     i = await waitSlot(bot, (oc) => (bestOrder(oc.slots, item) || (oc.slots || []).some((s, k) => parseOrder(s, k)) ? 0 : -1), alive);
     if (gone()) return { cancelled: true };
     if (i < 0) return fail(`\`/orders ${item}\` ka GUI nahi khula`);
-    const order = bestOrder(bot.getOpenContainer()?.slots, item);
+    const minPrice = Number(cfg.min) > 0 ? Number(cfg.min) : T.minPrice();   // /spawner min:40 ya SPAWNER_MIN_PRICE
+    const order = bestOrder(bot.getOpenContainer()?.slots, item, minPrice);
+    const top = order ? null : bestOrder(bot.getOpenContainer()?.slots, item, 0);
+    if (top) { await locked(close); return { ok: true, waiting: true, top, minPrice, pos: found }; }   // sab order min se sasta: becho mat, loot inventory/storage me rakho
     if (!order) { await locked(close); return fail(`**${item}** ka koi order nahi jisme abhi maal chahiye (price > 0)`); }
-    const loot = () => (bot.inventory?.slots || []).slice(0, 36).map((s, k) => (!gui.isEmptySlot(s) && Number(s.network_id) === order.nid ? k : -1)).filter((k) => k >= 0);
+    // Loot = order wala network_id + koi custom naam nahi (asli bone ka naam khali hota hai; lobby / kit items ka naam hota hai)
+    const isLoot = (it) => !gui.isEmptySlot(it) && Number(it.network_id) === order.nid && !norm(gui.itemDisplayName(it));
+    const loot = () => (bot.inventory?.slots || []).slice(0, 36).map((it, k) => (isLoot(it) ? k : -1)).filter((k) => k >= 0);
     if (!loot().length) { await locked(close); return { ok: true, empty: true, order, pos: found }; }
     e = await click(order.slot, 'order'); if (e) return e === 'cancelled' ? { cancelled: true } : fail(e);
 
@@ -231,7 +285,7 @@ async function round(bot, cfg, hooks = {}) {
     if (gone()) return { cancelled: true };
     if (dSlot < 0) return fail('"Deliver Items" GUI nahi khula');
     let put = 0; let items = 0; let bad = '';
-    const used = new Set();
+    const used = new Set(); const sources = [];
     for (const src of loot()) {
       if (gone()) return { cancelled: true };
       if (items >= order.left) break;                                      // order me jitna chahiye usse zyada nahi - baaki agle order ko
@@ -239,15 +293,19 @@ async function round(bot, cfg, hooks = {}) {
       if (!oc) return fail('Deliver GUI beech me band ho gaya');
       const dest = (oc.slots || []).findIndex((s, k) => !used.has(k) && gui.isEmptySlot(s));
       if (dest < 0) break;                                                 // GUI full - baaki agle round
+      if (!isLoot(bot.inventory?.slots?.[src])) continue;                 // beech me inventory badal gaya (server restart -> lobby): galat item mat daalo
       used.add(dest);
+      const had = gui.countOf(bot.inventory?.slots?.[src]);
       const r = await locked(() => gui.putInvSlot(bot, src, dest, Math.ceil(order.left - items)));   // aakhri stack ka sirf bacha hissa
       if (!r) return { cancelled: true };
-      if (r.ok) { put++; items += r.count || 0; } else bad ||= r.error || 'fail';
+      if (r.acked === false) return fail('server ne put ka jawab nahi diya (kick / restart?) - round roka');
+      if (r.ok) { put++; items += r.count || 0; if ((r.count || 0) >= had) sources.push(src); } else bad ||= r.error || 'fail';
       await sleep(T.put());
     }
     if (!put) return fail(`ek bhi stack GUI me nahi gaya${bad ? ` (${bad})` : ''}`);
     await sleep(300);
-    e = await click(dSlot, 'Deliver'); if (e) return e === 'cancelled' ? { cancelled: true } : fail(e);
+    if (!(await synced(sources))) await dropCursor();                      // aakhri stack cursor pe atka ho to khud GUI me rakho
+    e = await clickRetry(dSlot, 'Deliver', RE.deliver, sources); if (e) return e === 'cancelled' ? { cancelled: true } : fail(e);
 
     step = 'confirm';
     i = await waitSlot(bot, (oc) => findSlot(oc, RE.confirm), alive);
@@ -256,13 +314,15 @@ async function round(bot, cfg, hooks = {}) {
     const payout = payoutOf(bot.getOpenContainer()?.slots?.[i]);
     if (!(payout > 0)) { await locked(close); return fail(`Confirm pe payout ${Number.isNaN(payout) ? 'nahi dikha' : '₹0'} - confirm NAHI kiya, GUI band (items inventory me wapas aane chahiye)`); }
     const paid = watchDelivered(bot, 5000);
-    e = await click(i, 'Confirm'); if (e) return e === 'cancelled' ? { cancelled: true } : fail(e);
+    e = await clickRetry(i, 'Confirm', RE.confirm); if (e) return e === 'cancelled' ? { cancelled: true } : fail(e);
     const delivered = await paid;
     await sleep(300);
     await locked(close);                                                   // confirm ke baad Deliver GUI phir khulta hai
     return { ok: true, order, stacks: put, payout, delivered, pos: found };
   } catch (err) {
     return fail(err.message);
+  } finally {
+    client?.removeListener?.('inventory_slot', onSlot);
   }
 }
 
@@ -300,9 +360,14 @@ function createRunner(deps) {
         if (task.fails) say(season, 'ok', title(' — wapas chalu'), `**${task.fails}** fail ke baad round phir se kaam kar gaya.`);
         task.fails = 0;
         if (r.pos) say(season, 'info', title(), `Spawner mila @ **${r.pos.x} ${r.pos.y} ${r.pos.z}** - save kar diya, ab bot ki nazar badle to bhi yahi click hoga.`);
-        if (r.empty) task.last = 'storage khali';
+        if (r.waiting) {
+          task.last = `sabse accha order ${r.top.priceText} < min ₹${r.minPrice} - nahi becha, ruk raha`;
+          if (!task.waiting) say(season, 'info', title(' — ruka'), `Sabse mehenga order **${r.top.who}** · ${r.top.priceText} each - min **₹${r.minPrice}** se kam. Nahi bechunga; har ${Math.round(T.backoffMax() / 1000)}s check karunga.`);
+          task.waiting = true;
+        } else if (r.empty) task.last = 'storage khali';
         else {
           const d = r.delivered;
+          task.waiting = false;
           task.ok++; task.items += d?.count || 0; task.money += d?.moneyValue || 0;
           task.last = `${d ? `${d.count} → ${d.money}` : `${r.stacks} stack`} · ${r.order.who} @ ${r.order.priceText}`;
           if (task.ok === 1 || task.ok % 10 === 0 || task.once) {
@@ -325,7 +390,7 @@ function createRunner(deps) {
       }
       if (task.once) { tasks.delete(season); deps.onStop?.(season); break; }
       task.phase = 'sleeping';
-      await sleep(r.ok ? (r.empty ? Math.max(T.gap(), 15000) : T.gap()) : backoff(task.fails));
+      await sleep(r.ok ? (r.waiting ? T.backoffMax() : r.empty ? Math.max(T.gap(), 15000) : T.gap()) : backoff(task.fails));
     }
   }
 

@@ -167,6 +167,7 @@ function buildCommands() {
       .addStringOption((o) => o.setName('mode').setDescription('on = loop · off = band · once = ek round (khali = ulta kar do)').setRequired(false)
         .addChoices({ name: 'on - loop', value: 'on' }, { name: 'off - band', value: 'off' }, { name: 'once - ek round', value: 'once' }))
       .addStringOption((o) => o.setName('item').setDescription('Loot ka naam /orders ke liye (default: bone)').setRequired(false))
+      .addIntegerOption((o) => o.setName('min').setDescription(`Min ₹/each - isse saste order ko nahi bechega (default ${spawner.T.minPrice()}, save hota hai)`).setRequired(false).setMinValue(1).setMaxValue(1000000000))
       .addIntegerOption((o) => o.setName('x').setDescription('Spawner X (x y z khali = saved, ya bot jahan dekh raha hai)').setRequired(false).setMinValue(-30000000).setMaxValue(30000000))
       .addIntegerOption((o) => o.setName('y').setDescription('Spawner Y').setRequired(false).setMinValue(-30000000).setMaxValue(30000000))
       .addIntegerOption((o) => o.setName('z').setDescription('Spawner Z').setRequired(false).setMinValue(-30000000).setMaxValue(30000000))
@@ -1637,6 +1638,8 @@ async function startDiscord() {
           if (item && (item.length > 40 || /[^a-z0-9 _-]/.test(item))) return reply(i, '❌ `item` sirf naam, jaise `bone`.');
           if (given) setSpawnerCfg(name, { pos: { x: xyz[0], y: xyz[1], z: xyz[2] } });
           if (item) setSpawnerCfg(name, { item });
+          const min = i.options.getInteger('min');
+          if (min) setSpawnerCfg(name, { min });
           const cfg = spawnerCfg(name);
           const where = cfg.pos ? `spawner @ **${cfg.pos.x} ${cfg.pos.y} ${cfg.pos.z}**` : 'spawner = **jahan bot dekh raha hai** (pehli baar mila to save ho jayega)';
           if (mode === 'off') {
@@ -1653,7 +1656,7 @@ async function startDiscord() {
             color: online ? COLORS.ok : COLORS.warn,
             title: `🦴 ${name} — /spawner ${once ? 'ek round' : r.already ? 'pehle se ON' : 'ON'}`,
             description: [
-              `${where} · item **${cfg.item}**`,
+              `${where} · item **${cfg.item}** · min **₹${cfg.min || spawner.T.minPrice()}**/each`,
               'Spawner Storage → Collect → `/orders ' + cfg.item + '` → sabse zyada ₹/each order → Deliver → Confirm' + (once ? '' : ` · har round ke baad ${spawner.T.gap() / 1000}s`),
               online ? '' : '🟡 Bot abhi offline - join (aur /onjoin) ke baad shuru',
               'Band: `/spawner off`',
